@@ -14,6 +14,8 @@ export interface Pokemon {
 export interface PokemonPage {
   items: Pokemon[]
   hasMore: boolean
+  /** Скільки всього знайдено (лише для пошуку). */
+  total?: number
 }
 
 interface NamedApiResource {
@@ -82,31 +84,98 @@ function toPokemon(data: PokemonResponse): Pokemon {
   }
 }
 
-export async function fetchPokemonPage(
-  offset: number,
-  limit = PAGE_SIZE,
+// Деталі для списку імен. Власний контролер, щоб при першій же помилці
+// скасувати решту запитів сторінки.
+export async function fetchPokemonDetails(
+  names: string[],
   signal?: AbortSignal,
-): Promise<PokemonPage> {
-  // Власний контролер, щоб при першій же помилці скасувати решту запитів сторінки.
+): Promise<Pokemon[]> {
   const inner = new AbortController()
   const forwardAbort = () => inner.abort(signal?.reason)
   if (signal?.aborted) forwardAbort()
   signal?.addEventListener('abort', forwardAbort, { once: true })
   try {
-    const list = await getJson<PokemonListResponse>(
-      `${API_BASE}/pokemon?offset=${offset}&limit=${limit}`,
-      inner.signal,
-    )
     const details = await Promise.all(
-      list.results.map((r) =>
-        getJson<PokemonResponse>(`${API_BASE}/pokemon/${r.name}`, inner.signal),
+      names.map((name) =>
+        getJson<PokemonResponse>(`${API_BASE}/pokemon/${name}`, inner.signal),
       ),
     )
-    return { items: details.map(toPokemon), hasMore: list.next !== null }
+    return details.map(toPokemon)
   } catch (e) {
     inner.abort()
     throw e
   } finally {
     signal?.removeEventListener('abort', forwardAbort)
+  }
+}
+
+export async function fetchPokemonPage(
+  offset: number,
+  limit = PAGE_SIZE,
+  signal?: AbortSignal,
+): Promise<PokemonPage> {
+  const list = await getJson<PokemonListResponse>(
+    `${API_BASE}/pokemon?offset=${offset}&limit=${limit}`,
+    signal,
+  )
+  const items = await fetchPokemonDetails(
+    list.results.map((r) => r.name),
+    signal,
+  )
+  return { items, hasMore: list.next !== null }
+}
+
+// Список усіх імен (~1300) один раз на сесію сторінки. Спільний запит іде без
+// signal викликача: інакше скасування одного пошуку зламало б кеш для інших.
+let namesCache: Promise<string[]> | null = null
+
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', onAbort)
+    })
+  })
+}
+
+export function fetchAllPokemonNames(signal?: AbortSignal): Promise<string[]> {
+  if (!namesCache) {
+    namesCache = getJson<PokemonListResponse>(
+      `${API_BASE}/pokemon?limit=100000`,
+    ).then(
+      (list) => list.results.map((r) => r.name),
+      (e: unknown) => {
+        namesCache = null // помилка не кешується: «Спробувати ще» запитає знову
+        throw e
+      },
+    )
+  }
+  return abortable(namesCache, signal)
+}
+
+export function normalizeQuery(query: string): string {
+  return query.trim().toLowerCase()
+}
+
+export async function searchPokemon(
+  query: string,
+  offset: number,
+  limit = PAGE_SIZE,
+  signal?: AbortSignal,
+): Promise<PokemonPage> {
+  const q = normalizeQuery(query)
+  const names = await fetchAllPokemonNames(signal)
+  const matches = names.filter((name) => name.includes(q))
+  const items = await fetchPokemonDetails(
+    matches.slice(offset, offset + limit),
+    signal,
+  )
+  return {
+    items,
+    hasMore: offset + limit < matches.length,
+    total: matches.length,
   }
 }

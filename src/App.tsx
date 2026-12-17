@@ -1,10 +1,14 @@
+import { useRef } from 'react'
 import { AlertCircle } from 'lucide-react'
+import { EmptyState } from '@/components/EmptyState'
 import { PokemonCard } from '@/components/PokemonCard'
 import { PokemonCardSkeleton } from '@/components/PokemonCardSkeleton'
 import { PokemonGrid } from '@/components/PokemonGrid'
+import { SearchBar } from '@/components/SearchBar'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { usePokemonList } from '@/hooks/usePokemonList'
+import { useSearchQuery } from '@/hooks/useSearchQuery'
 import { PAGE_SIZE } from '@/lib/pokeapi'
 
 function Skeletons({ count }: { count: number }) {
@@ -39,23 +43,48 @@ function ErrorAlert({
 }
 
 function App() {
+  const { input, setInput, query, pending } = useSearchQuery()
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const {
     items,
     status,
     error,
     hasMore,
+    total,
     loadingMore,
     loadMoreError,
     loadMore,
     retry,
-  } = usePokemonList()
+  } = usePokemonList(query)
+  const clearSearch = () => {
+    setInput('')
+    searchInputRef.current?.focus()
+  }
+  // Поки введене не дійшло до запиту (debounce), результати попереднього
+  // запиту не підписуємо: лічильник і «нічого не знайдено» ховаються.
+  const settled = status === 'success' && query !== '' && !pending
+  const nothingFound = settled && total === 0
+  const foundText = settled && total !== null && total > 0 ? `Знайдено: ${total}` : ''
 
   return (
     <main className="min-h-screen bg-background text-foreground">
       <div className="mx-auto max-w-6xl px-4 py-10">
-        <header className="mb-8">
+        <header className="mb-6">
           <h1 className="text-3xl font-bold">Pokédex</h1>
         </header>
+
+        <div className="mb-6 flex flex-col gap-2">
+          <SearchBar
+            value={input}
+            onChange={setInput}
+            onClear={clearSearch}
+            inputRef={searchInputRef}
+          />
+          {/* Live-регіон завжди в DOM: екранні читачі озвучують зміну вмісту. */}
+          <p aria-live="polite" className="min-h-5 text-sm text-muted-foreground">
+            {foundText}
+          </p>
+        </div>
 
         {status === 'loading' && (
           <div role="status" aria-live="polite">
@@ -74,8 +103,13 @@ function App() {
           />
         )}
 
-        {status === 'success' && (
-          <>
+        {nothingFound && <EmptyState query={query} onClear={clearSearch} />}
+
+        {status === 'success' && !nothingFound && !(pending && total === 0) && (
+          <div
+            aria-busy={pending}
+            className={pending ? 'opacity-60 transition-opacity' : 'transition-opacity'}
+          >
             <PokemonGrid>
               {items.map((pokemon) => (
                 <li key={pokemon.id}>
@@ -102,7 +136,7 @@ function App() {
                 </Button>
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
     </main>

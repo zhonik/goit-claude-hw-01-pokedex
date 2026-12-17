@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchPokemonPage, type Pokemon } from '@/lib/pokeapi'
+import {
+  fetchPokemonPage,
+  searchPokemon,
+  type Pokemon,
+  type PokemonPage,
+} from '@/lib/pokeapi'
 
 type Status = 'loading' | 'success' | 'error'
 
@@ -11,23 +16,49 @@ function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === 'AbortError'
 }
 
-export function usePokemonList() {
+type PageLoader = (offset: number, signal: AbortSignal) => Promise<PokemonPage>
+
+function loaderFor(query: string): PageLoader {
+  return query
+    ? (offset, signal) => searchPokemon(query, offset, undefined, signal)
+    : (offset, signal) => fetchPokemonPage(offset, undefined, signal)
+}
+
+/** Каталог (порожній `query`) або результати пошуку за частиною імені. */
+export function usePokemonList(query = '') {
   const [items, setItems] = useState<Pokemon[]>([])
   const [status, setStatus] = useState<Status>('loading')
   const [error, setError] = useState<Error | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadMoreError, setLoadMoreError] = useState<Error | null>(null)
+  const [total, setTotal] = useState<number | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // Для якого запиту зараз показаний стан: зміна `query` скидає його під час рендеру.
+  const [shownQuery, setShownQuery] = useState(query)
   const moreController = useRef<AbortController | null>(null)
 
-  // Перше завантаження (і повтор після помилки через retry).
+  if (shownQuery !== query) {
+    setShownQuery(query)
+    setItems([])
+    setStatus('loading')
+    setError(null)
+    setHasMore(false)
+    setTotal(null)
+    setLoadingMore(false)
+    setLoadMoreError(null)
+  }
+
+  // Перша сторінка: при старті, при зміні запиту і при повторі після помилки.
   useEffect(() => {
     const controller = new AbortController()
-    fetchPokemonPage(0, undefined, controller.signal)
+    loaderFor(query)(0, controller.signal)
       .then((page) => {
+        // Запит уже скасовано (змінився пошук або повтор): відповідь застаріла.
+        if (controller.signal.aborted) return
         setItems(page.items)
         setHasMore(page.hasMore)
+        setTotal(page.total ?? null)
         setStatus('success')
       })
       .catch((e: unknown) => {
@@ -40,7 +71,7 @@ export function usePokemonList() {
       moreController.current?.abort()
       moreController.current = null
     }
-  }, [attempt])
+  }, [attempt, query])
 
   const retry = useCallback(() => {
     setItems([])
@@ -58,8 +89,9 @@ export function usePokemonList() {
     moreController.current = controller
     setLoadingMore(true)
     setLoadMoreError(null)
-    fetchPokemonPage(items.length, undefined, controller.signal)
+    loaderFor(query)(items.length, controller.signal)
       .then((page) => {
+        if (controller.signal.aborted) return
         setItems((prev) => [...prev, ...page.items])
         setHasMore(page.hasMore)
       })
@@ -70,13 +102,14 @@ export function usePokemonList() {
         if (moreController.current === controller) moreController.current = null
         if (!controller.signal.aborted) setLoadingMore(false)
       })
-  }, [items.length])
+  }, [items.length, query])
 
   return {
     items,
     status,
     error,
     hasMore,
+    total,
     loadingMore,
     loadMoreError,
     loadMore,
