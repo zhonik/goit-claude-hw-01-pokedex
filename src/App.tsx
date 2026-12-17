@@ -5,6 +5,7 @@ import { PokemonCard } from '@/components/PokemonCard'
 import { PokemonCardSkeleton } from '@/components/PokemonCardSkeleton'
 import { PokemonGrid } from '@/components/PokemonGrid'
 import { SearchBar } from '@/components/SearchBar'
+import { ThemeToggle } from '@/components/ThemeToggle'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { usePokemonList } from '@/hooks/usePokemonList'
@@ -69,8 +70,9 @@ function App() {
   return (
     <main className="min-h-screen bg-background text-foreground">
       <div className="mx-auto max-w-6xl px-4 py-10">
-        <header className="mb-6">
+        <header className="mb-6 flex items-center justify-between gap-4">
           <h1 className="text-3xl font-bold">Pokédex</h1>
+          <ThemeToggle />
         </header>
 
         <div className="mb-6 flex flex-col gap-2">
