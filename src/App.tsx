@@ -1,15 +1,16 @@
 import { useRef } from 'react'
-import { AlertCircle } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
+import { ErrorAlert } from '@/components/ErrorAlert'
 import { PokemonCard } from '@/components/PokemonCard'
 import { PokemonCardSkeleton } from '@/components/PokemonCardSkeleton'
+import { PokemonDetailsDialog } from '@/components/PokemonDetailsDialog'
 import { PokemonGrid } from '@/components/PokemonGrid'
 import { SearchBar } from '@/components/SearchBar'
 import { ThemeToggle } from '@/components/ThemeToggle'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { usePokemonList } from '@/hooks/usePokemonList'
 import { useSearchQuery } from '@/hooks/useSearchQuery'
+import { useSelectedPokemon } from '@/hooks/useSelectedPokemon'
 import { PAGE_SIZE } from '@/lib/pokeapi'
 
 function Skeletons({ count }: { count: number }) {
@@ -20,31 +21,11 @@ function Skeletons({ count }: { count: number }) {
   ))
 }
 
-function ErrorAlert({
-  title,
-  error,
-  onRetry,
-}: {
-  title: string
-  error: Error | null
-  onRetry: () => void
-}) {
-  return (
-    <Alert variant="destructive">
-      <AlertCircle />
-      <AlertTitle>{title}</AlertTitle>
-      <AlertDescription>
-        <p>{error?.message ?? 'Невідома помилка'}</p>
-        <Button variant="outline" size="sm" className="mt-2" onClick={onRetry}>
-          Спробувати ще
-        </Button>
-      </AlertDescription>
-    </Alert>
-  )
-}
-
 function App() {
   const { input, setInput, query, pending } = useSearchQuery()
+  const { selected, open: openDetails, close: closeDetails } = useSelectedPokemon()
+  // Картка, з якої відкрили деталі: на неї повертається фокус після закриття.
+  const detailsOpener = useRef<HTMLElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const {
     items,
@@ -66,6 +47,8 @@ function App() {
   const settled = status === 'success' && query !== '' && !pending
   const nothingFound = settled && total === 0
   const foundText = settled && total !== null && total > 0 ? `Знайдено: ${total}` : ''
+  // Шапка вікна деталей з'являється одразу з даних картки, якщо вона є у списку.
+  const selectedPreview = items.find((p) => p.name === selected)
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -115,7 +98,13 @@ function App() {
             <PokemonGrid>
               {items.map((pokemon) => (
                 <li key={pokemon.id}>
-                  <PokemonCard pokemon={pokemon} />
+                  <PokemonCard
+                    pokemon={pokemon}
+                    onSelect={(p, card) => {
+                      detailsOpener.current = card
+                      openDetails(p.name)
+                    }}
+                  />
                 </li>
               ))}
               {loadingMore && <Skeletons count={PAGE_SIZE} />}
@@ -141,6 +130,14 @@ function App() {
           </div>
         )}
       </div>
+
+      <PokemonDetailsDialog
+        name={selected}
+        preview={selectedPreview}
+        returnFocusRef={detailsOpener}
+        onSelect={openDetails}
+        onClose={closeDetails}
+      />
     </main>
   )
 }

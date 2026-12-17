@@ -40,6 +40,56 @@ interface PokemonResponse {
     }
   }
   types: { slot: number; type: NamedApiResource }[]
+  // Поля для вікна деталей (фіча 4).
+  height: number // дециметри
+  weight: number // гектограми
+  base_experience: number | null
+  abilities: { ability: NamedApiResource; is_hidden: boolean; slot: number }[]
+  stats: { base_stat: number; stat: NamedApiResource }[]
+  species: NamedApiResource
+}
+
+interface SpeciesResponse {
+  genera: { genus: string; language: NamedApiResource }[]
+  flavor_text_entries: { flavor_text: string; language: NamedApiResource }[]
+  evolution_chain: { url: string } | null
+}
+
+interface ChainLink {
+  species: NamedApiResource
+  evolves_to: ChainLink[]
+}
+
+interface EvolutionChainResponse {
+  chain: ChainLink
+}
+
+export interface EvolutionMember {
+  id: number
+  name: string
+  image: string
+}
+
+export interface PokemonDetails extends Pokemon {
+  heightM: number
+  weightKg: number
+  baseExperience: number | null
+  abilities: { name: string; hidden: boolean }[]
+  stats: { name: string; value: number }[]
+  genus: string | null
+  description: string | null
+  /** Стадії еволюції по рівнях; у рівні може бути кілька гілок (Eevee). */
+  evolution: EvolutionMember[][]
+}
+
+/** HTTP-помилка PokeAPI зі статусом (наприклад 404 — немає такого покемона). */
+export class ApiError extends Error {
+  readonly status: number
+  constructor(message: string, status: number, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'ApiError'
+    this.status = status
+  }
 }
 
 function isAbortError(e: unknown): boolean {
@@ -59,7 +109,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     )
   }
   if (!res.ok) {
-    throw new Error(`PokeAPI відповів помилкою ${res.status}.`, {
+    throw new ApiError(`PokeAPI відповів помилкою ${res.status}.`, res.status, {
       cause: new Error(`${res.status} ${res.statusText} ${url}`),
     })
   }
@@ -178,4 +228,101 @@ export async function searchPokemon(
     hasMore: offset + limit < matches.length,
     total: matches.length,
   }
+}
+
+// ---------- Деталі одного покемона (фіча 4) ----------
+
+const STAT_LABELS: Record<string, string> = {
+  hp: 'HP',
+  attack: 'Attack',
+  defense: 'Defense',
+  'special-attack': 'Sp. Atk',
+  'special-defense': 'Sp. Def',
+  speed: 'Speed',
+}
+
+/** id з URL ресурсу: `.../pokemon-species/25/` → 25. */
+function idFromUrl(url: string): number {
+  const match = /\/(\d+)\/?$/.exec(url)
+  return match ? Number(match[1]) : 0
+}
+
+export function artworkUrl(id: number): string {
+  return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/${id}.png`
+}
+
+function englishOnly<T extends { language: NamedApiResource }>(
+  entries: T[],
+): T[] {
+  return entries.filter((e) => e.language.name === 'en')
+}
+
+// Обхід дерева еволюцій у ширину: кожен рівень — одна стадія.
+function chainToStages(chain: ChainLink): EvolutionMember[][] {
+  const stages: EvolutionMember[][] = []
+  let level: ChainLink[] = [chain]
+  while (level.length > 0) {
+    stages.push(
+      level.map((link) => {
+        const id = idFromUrl(link.species.url)
+        return { id, name: link.species.name, image: artworkUrl(id) }
+      }),
+    )
+    level = level.flatMap((link) => link.evolves_to)
+  }
+  return stages
+}
+
+const detailsCache = new Map<string, PokemonDetails>()
+
+/**
+ * Повні дані для вікна деталей: /pokemon → /pokemon-species → /evolution-chain.
+ * Успішний результат кешується за ім'ям.
+ */
+export async function fetchPokemonFull(
+  name: string,
+  signal?: AbortSignal,
+): Promise<PokemonDetails> {
+  const key = name.toLowerCase()
+  const cached = detailsCache.get(key)
+  if (cached) return cached
+
+  let data: PokemonResponse
+  try {
+    data = await getJson<PokemonResponse>(
+      `${API_BASE}/pokemon/${encodeURIComponent(key)}`,
+      signal,
+    )
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      throw new Error(`Покемона «${name}» не знайдено.`, { cause: e })
+    }
+    throw e
+  }
+  const species = await getJson<SpeciesResponse>(data.species.url, signal)
+  const chain = species.evolution_chain
+    ? await getJson<EvolutionChainResponse>(species.evolution_chain.url, signal)
+    : null
+
+  const flavor = englishOnly(species.flavor_text_entries).at(-1)
+  const details: PokemonDetails = {
+    ...toPokemon(data),
+    heightM: data.height / 10,
+    weightKg: data.weight / 10,
+    baseExperience: data.base_experience,
+    abilities: [...data.abilities]
+      .sort((a, b) => a.slot - b.slot)
+      .map((a) => ({ name: a.ability.name, hidden: a.is_hidden })),
+    stats: data.stats.map((s) => ({
+      name: STAT_LABELS[s.stat.name] ?? s.stat.name,
+      value: s.base_stat,
+    })),
+    genus: englishOnly(species.genera)[0]?.genus ?? null,
+    description: flavor
+      ? flavor.flavor_text.replace(/[\f\n\r]+/g, ' ').replace(/\s+/g, ' ').trim()
+      : null,
+    evolution: chain ? chainToStages(chain.chain) : [],
+  }
+  detailsCache.set(key, details)
+  return details
 }

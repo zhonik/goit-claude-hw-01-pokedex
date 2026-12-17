@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { readParam, writeParam } from '@/lib/url'
 
 const PARAM = 'q'
 const DEBOUNCE_MS = 300
 
 function readQueryFromUrl(): string {
-  return new URLSearchParams(window.location.search).get(PARAM) ?? ''
+  return readParam(PARAM)
 }
 
 /**
@@ -44,12 +45,7 @@ export function useSearchQuery() {
 
   // Стан → адреса.
   useEffect(() => {
-    const url = new URL(window.location.href)
-    if (query) url.searchParams.set(PARAM, query)
-    else url.searchParams.delete(PARAM)
-    if (url.href !== window.location.href) {
-      window.history.replaceState(null, '', url)
-    }
+    writeParam(PARAM, query)
   }, [query])
 
   return { input, setInput, query, pending: input.trim() !== query }
